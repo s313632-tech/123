@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>極速挑戰 5.5 - 終極修復版</title>
+    <style>
+        body { background: #050505; color: #eee; font-family: 'Segoe UI', sans-serif; display: flex; flex-direction: column; align-items: center; margin: 0; overflow: hidden; }
+        canvas { background: #111; border: 4px solid #333; margin-top: 20px; box-shadow: 0 0 40px rgba(231, 76, 60, 0.2); }
+        .ui-panel { width: 800px; display: flex; justify-content: space-around; padding: 15px; background: #000; border-top: 3px solid #ff4757; box-sizing: border-box; }
+        .stat-box { text-align: center; }
+        .stat-val { font-size: 22px; font-weight: bold; color: #ff4757; font-family: 'Courier New', monospace; }
+        .menu { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.98); padding: 40px; text-align: center; border: 1px solid #ff4757; min-width: 380px; z-index: 1000; }
+        button { background: #ff4757; border: none; color: white; padding: 12px 50px; font-size: 18px; cursor: pointer; font-weight: bold; transition: 0.2s; }
+        button:hover { background: #ff6b81; transform: scale(1.05); }
+        #leaderboard { margin-top: 20px; font-size: 0.8em; color: #555; }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div class="ui-panel">
+        <div class="stat-box"><div>STAGE</div><div class="stat-val" id="lvlNum">1</div></div>
+        <div class="stat-box"><div>TIME</div><div class="stat-val" id="timer">0.00</div></div>
+        <div class="stat-box"><div>GOAL</div><div class="stat-val" id="target">0.00</div></div>
+        <div class="stat-box"><div>RECORD</div><div class="stat-val" id="best">--</div></div>
+    </div>
+
+    <div id="menu" class="menu">
+        <h1 id="menuTitle" style="color:#ff4757; margin:0;">FINAL CHECK</h1>
+        <p id="menuMsg" style="color:#888;">賽道已手動校準，絕對可以通關</p>
+        <button id="startBtn">啟動引擎</button>
+        <div id="leaderboard"></div>
+    </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = 800;
+canvas.height = 500;
+
+// 賽道精確座標校正
+const levels = [
+    { name: "新手試煉", target: 8, walls: [[0, 0, 800, 180], [0, 320, 800, 180]] },
+    { name: "交叉窄門", target: 9, walls: [[200, 0, 80, 320], [450, 180, 80, 320], [0,0,800,10], [0,490,800,10]] },
+    { name: "地獄 S 彎", target: 12, walls: [[150, 0, 40, 420], [320, 80, 40, 420], [490, 0, 40, 420], [660, 80, 40, 420]] },
+    { name: "死亡隧道", target: 10, walls: [[0, 0, 800, 220], [0, 280, 800, 220], [300, 220, 40, 25], [500, 255, 40, 25]] },
+    { name: "極限蛇行", target: 22, walls: [
+        // 區段 1 (0-150): 通道 y 210~290
+        [0, 0, 150, 210], [0, 290, 150, 210],
+        // 區段 2 (150-300): 通道 y 270~350 (與前段重疊 270~290)
+        [150, 0, 150, 270], [150, 350, 150, 150],
+        // 區段 3 (300-450): 通道 y 180~260 (與前段重疊 270~260 ? 修正：改 y 250~330)
+        [300, 0, 150, 250], [300, 330, 150, 170],
+        // 區段 4 (450-600): 通道 y 320~400 (與前段重疊 320~330)
+        [450, 0, 150, 320], [450, 400, 150, 100],
+        // 區段 5 (600-750): 通道 y 200~280 (與前段重疊 320~280 ? 修正：改 y 240~340)
+        [600, 0, 150, 240], [600, 340, 150, 160],
+        // 終點前綴 (750-800): 通道 y 240~340
+        [750, 0, 50, 240], [750, 340, 50, 160]
+    ]}
+];
+
+let currentLevel = 0;
+let car = { x: 30, y: 250, angle: 0, speed: 0, accel: 0.18, friction: 0.94, width: 20, height: 10 };
+let keys = {};
+let isPlaying = false;
+let startTime, animationId;
+let finishLine = { x: 785, y: 0, w: 15, h: 500 };
+
+window.addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+document.getElementById('startBtn').onclick = initLevel;
+
+function initLevel() {
+    if (animationId) cancelAnimationFrame(animationId);
+    document.getElementById('menu').style.display = 'none';
+    car.x = 30; car.y = 250; car.angle = 0; car.speed = 0;
+    keys = {};
+    document.getElementById('lvlNum').innerText = currentLevel + 1;
+    document.getElementById('target').innerText = levels[currentLevel].target.toFixed(2);
+    const best = localStorage.getItem('final_v55_best_' + currentLevel);
+    document.getElementById('best').innerText = best ? best + "s" : "--";
+    startTime = Date.now();
+    isPlaying = true;
+    gameLoop();
+}
+
+function gameLoop() {
+    if (!isPlaying) return;
+    update();
+    draw();
+    animationId = requestAnimationFrame(gameLoop);
+}
+
+function update() {
+    if (keys['arrowup'] || keys['w']) car.speed += car.accel;
+    if (keys['arrowdown'] || keys['s']) car.speed -= car.accel;
+    
+    if (Math.abs(car.speed) > 0.1) {
+        const turnDir = car.speed > 0 ? 1 : -1;
+        if (keys['arrowleft'] || keys['a']) car.angle -= 0.08 * turnDir;
+        if (keys['arrowright'] || keys['d']) car.angle += 0.08 * turnDir;
+    }
+
+    car.speed *= car.friction;
+    car.x += Math.cos(car.angle) * car.speed;
+    car.y += Math.sin(car.angle) * car.speed;
+
+    const cx = car.x, cy = car.y;
+    levels[currentLevel].walls.forEach(w => {
+        if (cx > w[0] && cx < w[0] + w[2] && cy > w[1] && cy < w[1] + w[3]) fail("碰撞毀損！");
+    });
+
+    if (cx < 0 || cx > canvas.width || cy < 0 || cy > canvas.height) fail("脫離賽道！");
+
+    const elapsed = (Date.now() - startTime) / 1000;
+    document.getElementById('timer').innerText = elapsed.toFixed(2);
+    if (car.x > finishLine.x) victory(elapsed);
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // 終點
+    ctx.fillStyle = "#2ecc71";
+    ctx.fillRect(finishLine.x, 0, finishLine.w, 500);
+
+    // 牆壁
+    ctx.fillStyle = "#333";
+    levels[currentLevel].walls.forEach(w => {
+        ctx.fillRect(w[0], w[1], w[2], w[3]);
+        ctx.strokeStyle = "#444";
+        ctx.strokeRect(w[0], w[1], w[2], w[3]);
+    });
+
+    // 賽車
+    ctx.save();
+    ctx.translate(car.x, car.y);
+    ctx.rotate(car.angle);
+    ctx.fillStyle = "#ff4757";
+    ctx.fillRect(-car.width/2, -car.height/2, car.width, car.height);
+    ctx.fillStyle = "white";
+    ctx.fillRect(car.width/2-4, -car.height/2, 4, car.height);
+    ctx.restore();
+}
+
+function fail(msg) {
+    isPlaying = false;
+    cancelAnimationFrame(animationId);
+    setTimeout(() => { showMenu(msg); }, 10);
+}
+
+function victory(time) {
+    isPlaying = false;
+    cancelAnimationFrame(animationId);
+    if (time <= levels[currentLevel].target) {
+        localStorage.setItem('final_v55_best_' + currentLevel, time.toFixed(2));
+        if (currentLevel < levels.length - 1) {
+            currentLevel++;
+            showMenu("STAGE CLEAR!");
+        } else {
+            alert("傳奇大師！你全破了！");
+            currentLevel = 0;
+            showMenu("重新挑戰");
+        }
+    } else {
+        showMenu("超時失敗 (Too Slow)");
+    }
+}
+
+function showMenu(msg) {
+    document.getElementById('menu').style.display = 'block';
+    document.getElementById('menuMsg').innerText = msg;
+    let list = "";
+    levels.forEach((l, i) => {
+        const s = localStorage.getItem('final_v55_best_' + i);
+        list += `L${i+1}: ${s?s+'s':'--'} | `;
+    });
+    document.getElementById('leaderboard').innerText = list;
+}
+showMenu("請啟動引擎");
+</script>
+</body>
+</html>
+
